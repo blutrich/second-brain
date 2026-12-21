@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import {
-  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  realpathSync, rmSync, symlinkSync, writeFileSync,
+  appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -165,7 +166,8 @@ test('rejects synthetic credentials before writing settings, captures or commit 
 test('blocks unsafe vault locations, traversal in names and linked note directories', t => {
   const { cli, home, vault, config } = sandbox(t);
   const input = { ...example, tools: [] };
-  for (const path of [home, 'relative', '~/.config/second-brain']) {
+  assert.match(cli('setup --stdin', {}, 1), /vault folder/);
+  for (const path of [home, 'relative', '~/.config/second-brain', '~/.agents/skills', '~/.claude/skills/coach']) {
     cli('setup --stdin', { ...input, vault: path }, 1);
   }
   cli('setup --stdin', { ...input, roles: [{ name: '../Outside', purpose: 'a', style: 'b', output: 'c' }] }, 1);
@@ -180,6 +182,14 @@ test('blocks unsafe vault locations, traversal in names and linked note director
   assert.ok(!existsSync(config));
 });
 
+test('rejects a GitHub destination or include path supplied as a nested array', t => {
+  const { cli, vault, config } = sandbox(t);
+  const input = { ...example, remote: 'github', github: 'reader/notes', include: ['Home.md'] };
+  cli('setup --stdin', { ...input, github: [input.github] }, 1);
+  cli('setup --stdin', { ...input, include: [input.include] }, 1);
+  assert.ok(!existsSync(vault) && !existsSync(config));
+});
+
 test('omitted tools install nothing and invalid capture input never triggers a sync', t => {
   const box = sandbox(t);
   const { cli, home, vault } = box;
@@ -189,4 +199,101 @@ test('omitted tools install nothing and invalid capture input never triggers a s
   for (const invalid of [null, false, 0, '', [], {}]) cli('capture', invalid, 1);
   assert.ok(!existsSync(join(home, '.agents')) && !existsSync(join(home, '.claude')));
   assert.ok(!existsSync(join(vault, 'Work')));
+});
+
+// Expose a terminal-like stdin, then answer one real readline prompt at a time.
+async function wizard(env, answers) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    Object.defineProperty(process.stdin, 'isTTY', { value: true });
+    process.argv.push('src/cli.js', 'setup');
+    await import('./src/cli.js');
+  `], { cwd: starter, env, timeout: 5_000 });
+  let output = '';
+  child.stderr.on('data', chunk => { output += chunk; });
+  child.stdout.on('data', chunk => {
+    output += chunk;
+    if (!output.endsWith(' ')) return;
+    if (answers.length) child.stdin.write(answers.shift() + '\n');
+    else child.stdin.end();
+  });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, output);
+  assert.deepEqual(answers, []);
+  return output;
+}
+
+test('wizard retries mistakes, accepts both tools and normalizes named choices', async t => {
+  const box = sandbox(t);
+  const { project } = repository(box);
+  await wizard(box.env, [
+    'relative', '', 'unknown', 'Both', 'English', '', 'Local',
+    'Yes', project.name, 'personal', '~/absent', project.path, 'typo', project.email,
+    'No', 'Slack, Gmail', 'No', 'No', 'Yes',
+  ]);
+  const settings = JSON.parse(read(box.config));
+  assert.deepEqual(settings.tools, ['codex', 'claude']);
+  assert.deepEqual(settings.sources, ['slack', 'gmail']);
+  assert.deepEqual(settings.projects, [{ ...project, area: 'Personal' }]);
+  assert.equal(settings.vault, box.vault);
+});
+
+test('leaving the wizard before confirmation writes nothing', async t => {
+  const { home, env } = sandbox(t);
+  assert.match(await wizard(env, ['', 'both']), /Cancelled/);
+  assert.deepEqual(readdirSync(home), []);
+});
+
+test('project registration needs a repository but a disconnected project does not block capture', t => {
+  const box = sandbox(t);
+  const { project } = repository(box);
+  const input = { ...example, projects: [project] };
+  const moved = join(box.home, 'Moved');
+  renameSync(project.path, moved);
+  assert.match(box.cli('setup --stdin', input, 1), /Git project root/);
+  assert.ok(!existsSync(box.vault));
+  renameSync(moved, project.path);
+  box.cli('setup --stdin', input);
+  renameSync(project.path, moved);
+  assert.equal(box.cli('capture', { text: 'Remember this' }).files.length, 1);
+});
+
+test('protects linked skill parents and files even when the contents match', t => {
+  const { cli, home, vault } = sandbox(t);
+  const target = join(home, 'Elsewhere');
+  mkdirSync(target);
+  symlinkSync(target, join(home, '.claude'), 'junction');
+  assert.match(cli('setup --stdin', { ...example, tools: ['codex', 'claude'] }, 1), /real directory/);
+  assert.deepEqual(readdirSync(target), []);
+  assert.ok(!existsSync(vault) && !existsSync(join(home, '.agents')));
+  const input = { ...example, tools: ['codex'] };
+  const [skill] = cli('setup --stdin', input).skills;
+  linkSync(skill, join(home, 'Linked.md'));
+  assert.match(cli('setup --stdin', input, 1), /existing skill/i);
+});
+
+test('allows a linked .config folder but keeps settings outside the vault and private on parse errors', t => {
+  const { home, config, cli, vault } = sandbox(t);
+  const target = join(home, 'Settings');
+  mkdirSync(target);
+  symlinkSync(target, join(home, '.config'), 'junction');
+  assert.match(cli('setup --stdin', { ...example, vault: target }, 1), /dedicated vault/);
+  cli('setup --stdin', example);
+  assert.equal(JSON.parse(read(config)).vault, vault);
+  const malformed = '{ "focus": private-phrase }';
+  writeFileSync(config, malformed);
+  const error = cli('setup --stdin --reconfigure', example, 1);
+  assert.match(error, /Invalid settings JSON/);
+  assert.ok(!error.includes('private-phrase'));
+  assert.equal(read(config), malformed);
+});
+
+test('rejects redirected settings before creating notes or skills', t => {
+  const { home, cli, vault } = sandbox(t);
+  const target = join(home, 'Elsewhere');
+  mkdirSync(target);
+  mkdirSync(join(home, '.config'));
+  symlinkSync(target, join(home, '.config', 'second-brain'), 'junction');
+  assert.match(cli('setup --stdin', { ...example, tools: ['codex'] }, 1), /real directory/);
+  assert.deepEqual(readdirSync(target), []);
+  assert.ok(!existsSync(vault) && !existsSync(join(home, '.agents')));
 });

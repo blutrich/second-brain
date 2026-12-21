@@ -7,7 +7,7 @@ export const localDate = (now = new Date()) =>
   new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 
 export function checkSecrets(text, file) {
-  if (/(?:-----BEGIN [\w ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)[\w-]{12,}|AKIA[A-Z0-9]{16}|\bbearer\s+[\w./+-]{12,}|(?:passw(?:or)?d|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S{5,}|https?:\/\/[^/\s]+:[^/\s]+@)/i.test(text)) {
+  if (/(?:-----BEGIN [\w ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|\bsk-|xox[baprs]-)[\w-]{12,}|AKIA[A-Z0-9]{16}|\bbearer\s+[\w./+-]{12,}|(?:passw(?:or)?d|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S{5,}|https?:\/\/[^/\s]+:[^/\s]+@)/i.test(text)) {
     throw new Error('Possible credential in ' + file + '. Remove it before continuing.');
   }
 }
@@ -46,7 +46,7 @@ export function readNotes(root, include = () => true) {
     for (const entry of readdirSync(join(root, prefix), { withFileTypes: true })) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.isSymbolicLink()) continue;
       const file = prefix + entry.name;
-      if (entry.isDirectory()) visit(file + '/');
+      if (entry.isDirectory() && include(file + '/')) visit(file + '/');
       else if (entry.isFile() && file.endsWith('.md') && include(file)) notes.set(file, readNote(root, file));
     }
   }
@@ -62,11 +62,11 @@ export function append(root, file, text) {
 }
 
 // Collect a batch first. Abort on unsafe targets or unexpected edits before appending.
-export function batch(root) {
+export function batch(root, { previewNewVault = false } = {}) {
   const before = new Map();
   const after = new Map();
   function get(file) {
-    if (!before.has(file)) before.set(file, readNote(root, file));
+    if (!before.has(file)) before.set(file, previewNewVault ? undefined : readNote(root, file));
     return after.get(file) ?? before.get(file);
   }
   function create(file, text) {
@@ -81,10 +81,10 @@ export function batch(root) {
   }
   function save(dry = false) {
     for (const [file, content] of after) {
-      if (readNote(root, file) !== before.get(file)) throw new Error('Changed on disk. Retry ' + file);
+      if (!previewNewVault && readNote(root, file) !== before.get(file)) throw new Error('Changed on disk. Retry ' + file);
       checkSecrets(content.slice(before.get(file)?.length ?? 0), file);
     }
-    if (!dry) for (const [file, content] of after) append(root, file, content.slice(before.get(file)?.length ?? 0));
+    if (!dry && !previewNewVault) for (const [file, content] of after) append(root, file, content.slice(before.get(file)?.length ?? 0));
     return [...after.keys()];
   }
   return { get, create, add, save };

@@ -49,8 +49,10 @@ function mainRef(git, url) {
   return refs.split('\t')[0];
 }
 
-function included(config, file) {
-  return config.include.some(item => item.endsWith('/') ? file.startsWith(item) : file === item);
+function included(config, path) {
+  // Walk only selected folders and the ancestors needed to reach a selection.
+  return config.include.some(item => item === path ||
+    (item.endsWith('/') && path.startsWith(item)) || (path.endsWith('/') && item.startsWith(path)));
 }
 
 // Two Git paths can point at the same local note on a case-insensitive filesystem.

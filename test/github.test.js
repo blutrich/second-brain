@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+  symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { remote } from '../src/github.js';
 
 function fixture(t) {
@@ -172,4 +176,86 @@ test('a renamed replacement cannot alias another snapshot path on a second devic
   rmSync(original);
   writeFileSync(join(vault, 'Daily Notes/today.md'), 'second');
   assert.throws(() => remote(config, 'preview'), /Conflicting snapshot paths/);
+});
+
+test('preview reaches nested selections without listing unrelated directories', t => {
+  const { config, vault } = fixture(t);
+  config.include = ['Wiki/Index.md', 'Notes/Shared/'];
+  mkdirSync(join(vault, 'Wiki'));
+  mkdirSync(join(vault, 'Notes/Shared/Today'), { recursive: true });
+  writeFileSync(join(vault, 'Wiki/Index.md'), 'index');
+  writeFileSync(join(vault, 'Notes/Shared/Today/Update.md'), 'update');
+  const blocked = ['Wiki/Private', 'Notes/Shared work', 'Unrelated'].map(path => join(vault, path));
+  for (const path of blocked) mkdirSync(path, { mode: 0 });
+  try {
+    assert.deepEqual(remote(config, 'preview').files, ['Notes/Shared/Today/Update.md', 'Wiki/Index.md']);
+  } finally {
+    for (const path of blocked) chmodSync(path, 0o700);
+  }
+});
+
+function desktop(folder, name) {
+  const home = realpathSync(folder(name));
+  const entry = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, '.config'), TZ: 'UTC' };
+  const cli = (command, input, expected = 0) => {
+    const result = spawnSync(process.execPath, [entry, ...command.split(' ')], {
+      cwd: home, env, input: JSON.stringify(input), encoding: 'utf8', timeout: 30_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, expected, command + ' ' + result.stderr);
+    return expected ? result.stderr : JSON.parse(result.stdout);
+  };
+  const note = path => readFileSync(join(home, 'Notes', path), 'utf8');
+  return { cli, home, note };
+}
+
+test('CLI syncs captures between two homes, detects conflicts and honors mode changes', t => {
+  const { folder, config, git } = fixture(t);
+  const a = desktop(folder, 'first desktop');
+  const b = desktop(folder, 'second desktop');
+  const settings = { ...config, vault: '~/Notes', include: ['Daily Notes/', 'Wiki/Index.md'] };
+  assert.match(a.cli('preview', undefined, 1), /setup/);
+  assert.match(b.cli('restore', undefined, 1), /--stdin/);
+  assert.match(b.cli('restore --stdin', { vault: '~/Notes', remote: 'local' }, 1), /GitHub/);
+  assert.equal(existsSync(join(b.home, 'Notes')), false);
+  assert.equal(a.cli('setup --stdin', settings).remote, 'github');
+  const [daily] = a.cli('capture', { text: 'Message from first desktop' }).files;
+  const first = a.cli('preview');
+  assert.deepEqual(first.files, [daily, 'Wiki/Index.md']);
+  assert.match(a.cli('push', undefined, 1), /preview/);
+  assert.equal(git('branch'), '');
+  assert.equal(a.cli('push ' + first.approval).head, git('rev-parse', 'main').trim());
+
+  assert.deepEqual(b.cli('restore --stdin', settings).files, first.files);
+  assert.equal(b.note(daily), a.note(daily));
+  assert.equal(existsSync(join(b.home, 'Notes/Home.md')), false);
+  assert.match(b.cli('doctor', undefined, 1), /setup/);
+  b.cli('setup --stdin', settings);
+  assert.deepEqual(b.cli('preview').files, []);
+  b.cli('capture', { text: 'Reply from second desktop' });
+  b.cli('push ' + b.cli('preview').approval);
+  assert.deepEqual(a.cli('pull').files, [daily]);
+  assert.equal(a.note(daily), b.note(daily));
+  assert.match(a.note(daily), /Reply from second desktop/);
+  assert.deepEqual(a.cli('pull').files, []);
+
+  a.cli('capture', { text: 'New remote entry' });
+  b.cli('capture', { text: 'Independent local entry' });
+  const local = b.note(daily);
+  a.cli('push ' + a.cli('preview').approval);
+  assert.match(b.cli('pull', undefined, 1), /Divergent/);
+  assert.equal(b.note(daily), local);
+  assert.deepEqual(b.cli('preview').replacements, [daily]);
+
+  const both = { ...settings, remote: 'both' };
+  assert.match(b.cli('setup --stdin', both, 1), /reconfigure/);
+  b.cli('setup --stdin --reconfigure', both);
+  assert.match(b.cli('pull', undefined, 1), /Obsidian/);
+  b.cli('restore --stdin', { ...both, vault: '~/Recovery' });
+  assert.equal(readFileSync(join(b.home, 'Recovery', daily), 'utf8'), a.note(daily));
+  assert.equal(b.cli('doctor').vault, join(b.home, 'Notes'));
+  b.cli('setup --stdin --reconfigure', { vault: '~/Notes', remote: 'obsidian' });
+  assert.match(b.cli('preview', undefined, 1), /GitHub/);
+  assert.equal(b.note(daily), local);
 });

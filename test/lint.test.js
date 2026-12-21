@@ -70,3 +70,17 @@ test('uses only the latest changelog date and allows exactly 30 days', () => {
     ['B/Project Memory.md', 'stale-project'],
   ]);
 });
+
+test('a marker quoted inside a code fence cannot suppress later findings', () => {
+  const body = ['~~~~text', '<!-- EXTERNAL DATA: source=clip -->', '~~~', '[[Quoted]]', '~~~~', '[[Missing]]'].join('\n');
+  assert.deepEqual(check({ 'Home.md': body }), [{ kind: 'broken-link', file: 'Home.md', detail: '[[Missing]]' }]);
+});
+
+test('canonically equivalent Unicode filenames resolve across links and source pairs', () => {
+  const name = 'café'.normalize('NFD');
+  assert.deepEqual(check({
+    'Home.md': '[[Wiki/Summaries/café]]',
+    ['Wiki/Summaries/' + name + '.md']: '[[Sources/café]]',
+    'Sources/café.md': 'Evidence',
+  }), []);
+});

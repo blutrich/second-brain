@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { batch, external, line, plain } from './vault.js';
 import { scanProjects } from './activity.js';
 
@@ -42,6 +43,7 @@ function dayPages(day, b) {
   const week = weekly(day);
   b.create(file, `# ${day}\n\n#daily #dev · ${link(week, 'This week')}\n\n## Summary\n\n## Notes and ideas`);
   b.create(week, `# Week of ${monday(day)}\n\n#weekly #summary\n\n## Highlights\n\n## Lessons\n\n## Next week\n\n## Daily notes`);
+  if (!b.get(file).includes('[[' + week.slice(0, -3))) b.add(file, week, link(week, 'This week'));
   b.add(week, file, '- ' + link(file, day));
   b.add(home, 'day/' + file, '- ' + link(file, day) + ' · ' + link(week, 'Week of ' + monday(day)));
 }
@@ -50,9 +52,9 @@ export function sync(c, today, { setup = false, days = 7, dry = false, capture }
   if (capture !== undefined && (!capture || typeof capture !== 'object' || Array.isArray(capture))) {
     throw new Error('Expected a capture object with text.');
   }
-  const b = batch(c.vault);
+  const b = batch(c.vault, { previewNewVault: setup && dry && !existsSync(c.vault) });
   if (setup) seed(c, b);
-  if (!b.get(home)) throw new Error('Home.md missing or empty. Check vault and run setup.');
+  if (!b.get(home)?.trim()) throw new Error('Home.md missing or empty. Check vault and run setup.');
   const projects = setup || capture ? [] : scanProjects(c.projects, today, days);
   const dates = new Set([today]);
   for (const p of projects) for (const commit of p.commits) dates.add(commit.date);

@@ -1,9 +1,8 @@
 import { posix } from 'node:path';
 
 function prose(markdown) {
-  const text = markdown.replace(/<!--\s*EXTERNAL DATA:[\s\S]*?(?:<!--\s*END EXTERNAL DATA\s*-->|$)/gi, '');
   let closing;
-  return text.split(/\r?\n/).map(line => {
+  return markdown.split(/\r?\n/).map(line => {
     if (closing) {
       if (closing.test(line)) closing = null;
       return '';
@@ -14,14 +13,14 @@ function prose(markdown) {
       return '';
     }
     return line.replace(/(`+).*?\1/g, '');
-  }).join('\n');
+  }).join('\n').replace(/<!--\s*EXTERNAL DATA:[\s\S]*?(?:<!--\s*END EXTERNAL DATA\s*-->|$)/gi, '');
 }
 
 // Index each suffix once so short links can resolve without a vault scan per link.
 function resolver(files) {
   const index = new Map();
   for (const file of files) {
-    const parts = file.toLowerCase().split('/');
+    const parts = file.normalize().toLowerCase().split('/');
     while (parts.length) {
       const key = parts.join('/');
       if (!index.has(key)) index.set(key, []);
@@ -32,9 +31,9 @@ function resolver(files) {
   return (file, target) => {
     const relative = /^\.{1,2}\//.test(target);
     const path = relative ? posix.join(posix.dirname(file), target) : target.replace(/^\//, '');
-    const key = path.toLowerCase().replace(/\.md$/, '') + '.md';
+    const key = path.normalize().toLowerCase().replace(/\.md$/, '') + '.md';
     const hits = index.get(key) ?? [];
-    const exact = hits.filter(hit => hit.toLowerCase() === key);
+    const exact = hits.filter(hit => hit.normalize().toLowerCase() === key);
     return exact.length || relative || target.startsWith('/') ? exact : hits;
   };
 }
@@ -73,12 +72,13 @@ export function lint(notes, today) {
 
     if (file.startsWith('Sources/')) {
       const summary = file.replace(/^Sources\//, 'Wiki/Summaries/');
-      if (!notes.has(summary)) report('missing-summary', `Missing ${summary}`);
+      if (!resolve(file, '/' + summary).length) report('missing-summary', `Missing ${summary}`);
     }
     if (file.startsWith('Wiki/Summaries/')) {
       const source = file.replace(/^Wiki\/Summaries\//, 'Sources/');
-      if (!notes.has(source)) report('dangling-source', `Missing ${source}`);
-      else if (!links.has(source)) report('dangling-source', `No link to ${source}`);
+      const [original] = resolve(file, '/' + source);
+      if (!original) report('dangling-source', `Missing ${source}`);
+      else if (!links.has(original)) report('dangling-source', `No link to ${source}`);
     }
     if (file.startsWith('Wiki/Topics/') && ![...links].some(link => /^(Sources|Wiki\/Summaries)\//.test(link))) {
       report('uncited-topic', 'Link to a source or summary');

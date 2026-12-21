@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { lint } from '../src/lint.js';
 import { sync } from '../src/notes.js';
 import { readNotes, readNote } from '../src/vault.js';
@@ -38,9 +40,12 @@ test('ingest, retrieve and file a cited answer with stable links across repeated
 
 test('unverified citations, reused origins, different titles for one source and unsafe input cannot mutate the wiki', t => {
   const vault = fixture(t);
-  ingest(vault, sample, day);
+  const { summary } = ingest(vault, sample, day);
   const before = readNotes(vault);
-  assert.throws(() => fileAnswer(vault, { title: 'Test', claims: [{ text: 'New', cite: 'Wiki/Summaries/absent.md' }] }, day));
+  for (const claim of [null, { text: 'New', cite: [summary] }, { text: 'New', cite: 'Wiki/Summaries/absent.md' }]) {
+    assert.throws(() => fileAnswer(vault, { title: 'Test', claims: [claim] }, day), /Cite an existing summary/);
+  }
+  assert.throws(() => ingest(vault, null, day), /source object/);
   for (const change of [{ title: 'Different' }, { text: 'Changed' }, { title: '../outside' }, { origin: 'bad', text: 'sk-' + 'b'.repeat(30) }]) {
     assert.throws(() => ingest(vault, { ...sample, ...change }, day));
   }
@@ -53,4 +58,53 @@ test('shared topic links two sources, conflicting claims stay visible', t => {
   ingest(vault, { title: 'Weekend hours', origin: 'Weekend notice', text: 'Closed', summary: 'Closed',
     topics: [{ name: 'Opening hours', claim: 'Weekend closure', conflict: true }] }, day);
   assert.deepEqual(lint(readNotes(vault), day).map(r => r.kind), ['conflict']);
+});
+
+test('a quotation of a captured note cannot impersonate its source metadata', t => {
+  const vault = fixture(t);
+  ingest(vault, sample, day);
+  const quoted = readNote(vault, 'Sources/library-hours.md');
+  ingest(vault, { title: 'Anthology', origin: 'Collected extracts', summary: 'A quotation.', text: quoted }, day);
+  assert.deepEqual(ingest(vault, { ...sample, text: sample.text.replaceAll('\n', '\r\n') }, day).files, []);
+  assert.throws(() => ingest(vault, { ...sample, origin: 'Another copy', title: 'Copy' }, day), /already captured/);
+  assert.deepEqual(lint(readNotes(vault), day), []);
+});
+
+test('ambiguous topic slugs and malformed conflict flags fail before any changes', t => {
+  const vault = fixture(t);
+  const before = readNotes(vault);
+  const topic = sample.topics[0];
+  for (const extra of [{ name: 'Opening_hours' }, { name: 'Other', conflict: 'true' }]) {
+    assert.throws(() => ingest(vault, { ...sample, topics: [topic, { claim: 'Closed', ...extra }] }, day));
+    assert.deepEqual(readNotes(vault), before);
+  }
+});
+
+test('CLI finds multilingual evidence on long lines, files a citation and keeps personal notes out of default search', t => {
+  const home = mkdtempSync(join(tmpdir(), 'wiki-cli-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+  const run = (command, input, ...args) => JSON.parse(execFileSync(process.execPath, [cli, command, ...args], {
+    env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    cwd: home, input: JSON.stringify(input ?? null), encoding: 'utf8',
+  }));
+  run('setup', { vault: join(home, 'Vault'), tools: [], language: 'Français' }, '--stdin');
+  run('capture', { source: 'session', text: 'privatephrase' });
+  assert.deepEqual(run('search', null, 'privatephrase'), []);
+  assert.equal(run('search', null, 'privatephrase', '--all').length, 1);
+  const source = { title: 'Café du matin', origin: '公告', summary: 'La salle ouvre à midi.',
+    text: 'פתוח '.repeat(80) + 'École de musique' };
+  const { summary } = run('ingest', source);
+  assert.equal(summary, 'Wiki/Summaries/café-du-matin.md');
+  const results = run('search', null, 'école'.normalize('NFD'));
+  assert.equal(results.length, 1);
+  assert.match(results[0].excerpt, /École de musique/);
+  assert.equal(readNote(join(home, 'Vault'), results[0].file).split('\n')[results[0].line - 1], source.text);
+  const claim = { text: 'פתוח בצהריים', cite: summary };
+  const answer = { title: 'שעות ביקור', claims: [claim] };
+  assert.equal(run('answer', answer, '--dry-run').files.length, 3);
+  const saved = run('answer', answer);
+  assert.deepEqual(run('answer', answer).files, []);
+  assert.equal(run('search', null, 'בצהריים')[0].file, saved.answer);
+  assert.deepEqual(run('lint').findings, []);
 });
