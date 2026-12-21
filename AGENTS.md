@@ -48,6 +48,16 @@ Use [setup.example.json](setup.example.json) as the schema. Build a **complete**
 - Ask before the local whole-vault lint pass. Run `node src/cli.js lint`. Exit 2 means review findings, 1 means a command failed. Do not rewrite user notes to make a test pass.
 - Verify selected remotes separately. Record local success, confirmed private GitHub commit, two-way device test, optional features and any outstanding sign-ins separately. Leave the user with the folder, their first note and one command they can repeat. Never claim success from a settings flag.
 
+## 5. Offer a routine the user can keep
+
+After the first successful capture, give the user a prompt they can try in a new chat to find it again using the exact daily note. If they skipped capture, use the Home links instead. Then offer the [suggested routine](README.md#a-routine-you-can-keep) once. Skip this if the user has already chosen or declined.
+
+Start small. Suggest a three-minute end-of-day capture and a ten-minute review on the user's last workday. Ask which, if either, would help. Let them choose the day and wording. Offer a morning check-in, monthly read-only lint or a coaching prompt only if it fits their choices. Use their preferred language and omit features they left off.
+
+Show the chosen prompts in chat. If they want to keep them in Obsidian, preview the exact text and paths, including any remote sync implications. With approval, create `My routine.md` in the confirmed vault and link it once from `Home.md` with `[[My routine]]`. Read existing notes first. If either file exists, preserve its contents and append only approved new material. Skip linked or unsafe paths. Verify the link and leave them with one prompt to try next.
+
+This is a suggested habit. Do not enable reminders, scheduled runs, account scans or automatic uploads during onboarding.
+
 ## Change or pause later
 
 Read the existing settings first. Reuse the full configuration with just the agreed changes and add `--reconfigure` to both setup commands. This replaces machine settings, keeps existing notes and leaves old skill installations in place. One vault is active per machine. A disabled coach must remain inactive. Explain any previously synchronized files that remain remote. To uninstall, inspect each installation's `starter-path.txt` and ask before removing only the skill copies created by this starter. Keep the vault and backups intact. There is no background task to stop.
