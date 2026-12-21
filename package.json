@@ -1,0 +1,13 @@
+{
+  "name": "second-brain",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/cli.js",
+    "setup": "node src/cli.js setup",
+    "test": "node --test",
+    "lint": "node src/check.js",
+    "lint:vault": "node src/cli.js lint"
+  }
+}

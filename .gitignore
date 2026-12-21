@@ -1,0 +1,16 @@
+*
+!/.gitignore
+!/README.md
+!/AGENTS.md
+!/CLAUDE.md
+!/package.json
+!/setup.example.json
+!/src/
+!/src/*.js
+!/test/
+!/test/*.test.js
+!/skills/
+!/skills/*/
+!/skills/*/SKILL.md
+!/docs/
+!/docs/*.md
